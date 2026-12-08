@@ -48,37 +48,33 @@ def archive(config_path, ops, run):
     intended = ops.stored_details(record)
     ops.write_json(run / 'intended-record.json', intended)
     identity = {'record_id': record.record_id, 'source_id': record.source_id, 'frame_index': record.frame_index}
-    attempt = {**identity, 'database': ops.storage_target(config), 'state': 'unverified'}
-    if not ops.is_postgres_config(config):
-        attempt['sidecar'] = config['ase_sqlite']['json_sidecar_path']
-    ops.write_json(run / 'write-attempt.json', attempt)
+    ops.write_json(run / 'write-attempt.json', {**identity, 'database': ops.storage_target(config), 'state': 'unverified'})
     phase = 'lookup_failed'
     try:
-        with ops.database_lock(config):
-            storage = ops.open_workspace(config)
-            if raw['source_metadata'].get('source_ref'):
-                for candidate in storage.select_records({'source_id': record.source_id}):
-                    if candidate.source_id != record.source_id:
-                        continue
-                    meta = candidate.source_metadata
-                    for field, failure in [('source_ref', 'source_conflict'), ('domain', 'metadata_conflict'),
-                                           ('binding_id', 'stale_binding'), ('sha256', 'source_conflict')]:
-                        if meta.get(field) != raw['source_metadata'].get(field):
-                            return {'status': failure, **identity, 'message': '任务来源、领域、绑定或双文件指纹发生变化'}
-                    return {'status': 'existing', **identity, 'record_id': candidate.record_id}
-            existing = storage.get_record(record.record_id)
-            if existing is not None:
-                return {'status': 'existing', **identity}
-            verified, ambiguous = ([], []) if raw['source_metadata'].get('source_ref') else same_frame_candidates(storage, intended)
-            if len(verified) == 1:
-                return {'status': 'existing', **identity, 'record_id': verified[0].record_id,
-                        'legacy_identity': True}
-            if verified or ambiguous:
-                return {'status': 'source_unverified', **identity,
-                        'candidate_ids': [candidate.record_id for candidate in verified + ambiguous],
-                        'message': '已有记录的来源不能唯一核实，需要检查原记录后再保存'}
-            phase = 'write_unverified'
-            written = storage.write_record(record, ops.storage_namespace(record), 'local_calculation', 'local_only')
+        storage = ops.open_workspace(config)
+        if raw['source_metadata'].get('source_ref'):
+            for candidate in storage.select_records({'source_id': record.source_id}):
+                if candidate.source_id != record.source_id:
+                    continue
+                meta = candidate.source_metadata
+                for field, failure in [('source_ref', 'source_conflict'), ('domain', 'metadata_conflict'),
+                                       ('binding_id', 'stale_binding'), ('sha256', 'source_conflict')]:
+                    if meta.get(field) != raw['source_metadata'].get(field):
+                        return {'status': failure, **identity, 'message': '任务来源、领域、绑定或双文件指纹发生变化'}
+                return {'status': 'existing', **identity, 'record_id': candidate.record_id}
+        existing = storage.get_record(record.record_id)
+        if existing is not None:
+            return {'status': 'existing', **identity}
+        verified, ambiguous = ([], []) if raw['source_metadata'].get('source_ref') else same_frame_candidates(storage, intended)
+        if len(verified) == 1:
+            return {'status': 'existing', **identity, 'record_id': verified[0].record_id,
+                    'legacy_identity': True}
+        if verified or ambiguous:
+            return {'status': 'source_unverified', **identity,
+                    'candidate_ids': [candidate.record_id for candidate in verified + ambiguous],
+                    'message': '已有记录的来源不能唯一核实，需要检查原记录后再保存'}
+        phase = 'write_unverified'
+        written = storage.write_record(record, ops.storage_namespace(record), 'local_calculation', 'local_only')
     except Exception as exc:
         return {'status': phase, 'message': str(exc), **identity}
     if written != record.record_id:

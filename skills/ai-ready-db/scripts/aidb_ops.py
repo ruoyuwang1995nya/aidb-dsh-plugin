@@ -9,7 +9,6 @@ from pathlib import Path
 import sys
 import uuid
 import hashlib
-from contextlib import contextmanager
 from typing import Any
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -37,60 +36,32 @@ def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
 
 
-def is_postgres_config(config: dict) -> bool:
-    return config.get('_backend') == 'postgres'
-
-
 def storage_target(config: dict) -> str:
-    if is_postgres_config(config):
-        from postgres_workspace import redact_pg_url
-        return redact_pg_url(config['postgres']['url'])
-    return config['ase_sqlite']['path']
+    from postgres_workspace import redact_pg_url
+    return redact_pg_url(config['postgres']['url'])
 
 
 def open_workspace(config: dict) -> Any:
-    if is_postgres_config(config):
-        from postgres_workspace import PostgresWorkspace
-        return PostgresWorkspace(config)
-    from ai_ready_db.ai_ready_db_Renaissance.local.local_workspace import LocalASEWorkspace
-    return LocalASEWorkspace(config)
+    from postgres_workspace import PostgresWorkspace
+    return PostgresWorkspace(config)
 
 
 def workspace_config(path: str | None, *, reading: bool) -> tuple[dict, Path]:
     from ai_ready_db.config import load_config
+    from postgres_workspace import resolve_postgres_url
     if not path:
         raise ValueError('Specify --config or AI_READY_DB_CONFIG; no database path is guessed')
     config_path = Path(path).expanduser().resolve(strict=True)
     config = load_config(config_path)
-    # Require explicit storage locations, rather than load_config's data/ defaults.
     import yaml
     supplied = yaml.safe_load(config_path.read_text(encoding='utf-8'))
     supplied_dict = supplied if isinstance(supplied, dict) else {}
     pg_supplied = supplied_dict.get('postgres')
-    ase_supplied = supplied_dict.get('ase_sqlite')
-    if isinstance(pg_supplied, dict) and pg_supplied.get('enabled', True) is not False and not ase_supplied:
-        from postgres_workspace import resolve_postgres_url
-        config['_backend'] = 'postgres'
-        config['database']['active_cloud_backend'] = 'postgres'
-        config['postgres']['enabled'] = True
-        config['postgres']['url'] = resolve_postgres_url(pg_supplied)
-        return config, config_path
-    config['_backend'] = 'ase_sqlite'
-    storage = ase_supplied if isinstance(ase_supplied, dict) else {}
-    for key in ('path', 'json_sidecar_path'):
-        if not storage.get(key):
-            raise ValueError(f'Config must explicitly set ase_sqlite.{key}')
-        location = Path(storage[key]).expanduser()
-        if not location.is_absolute():
-            location = config_path.parent / location
-        location = location.resolve()
-        config['ase_sqlite'][key] = str(location)
-        if reading and not location.is_file():
-            raise FileNotFoundError(f'Configured {key} does not exist: {location}')
-    if not reading:
-        exists = [Path(config['ase_sqlite'][key]).exists() for key in ('path', 'json_sidecar_path')]
-        if any(exists) and not all(exists):
-            raise ValueError('Database and sidecar must both exist, or both be new')
+    if not isinstance(pg_supplied, dict) or pg_supplied.get('enabled', True) is False:
+        raise ValueError('Config must explicitly configure postgres (local ase_sqlite/sidecar.json is no longer supported)')
+    config['database']['active_cloud_backend'] = 'postgres'
+    config['postgres']['enabled'] = True
+    config['postgres']['url'] = resolve_postgres_url(pg_supplied)
     return config, config_path
 
 
@@ -131,23 +102,6 @@ def stored_details(record: Any) -> dict:
         details['stress_unit'] = None
         details['stress_convention'] = None
     return details
-
-
-@contextmanager
-def database_lock(config: dict):
-    """Serialize this adapter's readers/writers around aidb's SQLite + sidecar pair."""
-    if is_postgres_config(config):
-        yield
-        return
-    import fcntl
-    path = Path(config['ase_sqlite']['json_sidecar_path'] + '.aidb_ops.lock')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def summary(record: Any) -> dict:
@@ -237,13 +191,12 @@ def matches(record: Any, conditions: dict) -> bool:
 def query_records(args: argparse.Namespace, run: Path) -> dict:
     conditions = read_conditions(args.conditions_json)
     config, config_path = workspace_config(args.config, reading=True)
-    with database_lock(config):
-        workspace = open_workspace(config)
-        if conditions.get('record_id'):
-            record = workspace.get_record(conditions['record_id'])
-            candidates = [record] if record is not None else []
-        else:
-            candidates = workspace.select_records({})
+    workspace = open_workspace(config)
+    if conditions.get('record_id'):
+        record = workspace.get_record(conditions['record_id'])
+        candidates = [record] if record is not None else []
+    else:
+        candidates = workspace.select_records({})
     matched = []
     for record in candidates:
         if matches(record, conditions):
@@ -252,9 +205,8 @@ def query_records(args: argparse.Namespace, run: Path) -> dict:
     with details.open('w', encoding='utf-8') as handle:
         for record in matched:
             handle.write(json.dumps(stored_details(record), ensure_ascii=False, allow_nan=False) + '\n')
-    backend_label = 'postgres' if is_postgres_config(config) else 'local'
     report = {'status': 'query_complete', 'conditions': conditions,
-              'scope': {'backend': backend_label, 'database': storage_target(config), 'namespaces': 'all'},
+              'scope': {'backend': 'postgres', 'database': storage_target(config), 'namespaces': 'all'},
               'config_path': str(config_path), 'match_count': len(matched),
               'complete': True, 'details_path': str(details),
               'preview': [summary(record) for record in matched[:3]],
@@ -364,31 +316,27 @@ def insert_record(args: argparse.Namespace, run: Path) -> dict:
     write_json(run / 'write-attempt.json', {'record_id': record.record_id,
         'database': storage_target(config), 'namespace': namespace,
         'intended_record_path': str(intended_path), 'storage_state': 'unknown_until_verified'})
-    with database_lock(config):
-        workspace = open_workspace(config)
-        record_id = workspace.write_record(record, namespace, 'local_calculation', 'local_only')
-        stored = workspace.get_record(record_id)
-        if stored is None:
-            raise RuntimeError('Write returned but record ID could not be read back; do not retry automatically')
-        expected = json.loads(json.dumps(stored_details(record), allow_nan=False))
-        actual = stored_details(stored)
-        for key in ('record_id', 'structure', 'energy', 'forces', 'stress', 'stress_unit', 'stress_convention',
-                    'functional', 'hubbard_u', 'calculation_type', 'calculation_parameters',
-                    'source_id', 'source_dataset', 'energy_per_atom', 'virial', 'magmom', 'charge', 'provenance'):
-            if expected[key] != actual[key]:
-                raise RuntimeError(f'Readback mismatch: {key}; stored state needs inspection, do not retry automatically')
-        for key, value in expected['source_metadata'].items():
-            if actual['source_metadata'].get(key) != value:
-                raise RuntimeError(f'Readback metadata mismatch: {key}; do not retry automatically')
+    workspace = open_workspace(config)
+    record_id = workspace.write_record(record, namespace, 'local_calculation', 'local_only')
+    stored = workspace.get_record(record_id)
+    if stored is None:
+        raise RuntimeError('Write returned but record ID could not be read back; do not retry automatically')
+    expected = json.loads(json.dumps(stored_details(record), allow_nan=False))
+    actual = stored_details(stored)
+    for key in ('record_id', 'structure', 'energy', 'forces', 'stress', 'stress_unit', 'stress_convention',
+                'functional', 'hubbard_u', 'calculation_type', 'calculation_parameters',
+                'source_id', 'source_dataset', 'energy_per_atom', 'virial', 'magmom', 'charge', 'provenance'):
+        if expected[key] != actual[key]:
+            raise RuntimeError(f'Readback mismatch: {key}; stored state needs inspection, do not retry automatically')
+    for key, value in expected['source_metadata'].items():
+        if actual['source_metadata'].get(key) != value:
+            raise RuntimeError(f'Readback metadata mismatch: {key}; do not retry automatically')
     details = run / 'record.json'
     write_json(details, actual)
-    result = {'status': 'insert_complete', 'record_id': record_id, 'readback_verified': True,
+    return {'status': 'insert_complete', 'record_id': record_id, 'readback_verified': True,
         'database': storage_target(config),
         'config_path': str(config_path), 'namespace': namespace, 'details_path': str(details),
         'summary': summary(stored), **evidence}
-    if not is_postgres_config(config):
-        result['sidecar'] = config['ase_sqlite']['json_sidecar_path']
-    return result
 
 
 def main() -> int:

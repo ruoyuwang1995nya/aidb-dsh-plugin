@@ -177,7 +177,7 @@ def _make_resource_handler(action_key: str, core_op: str, model: type[BaseModel]
 class AidbPlugin:
     descriptor = PluginDescriptor(
         id=PREFIX,
-        version="0.1.6",
+        version="0.1.7",
         plugin_api_version="1.27",
         name="AI-Ready Materials Database",
         description="Query, inspect, archive VASP results, export structures, and prepare DPA finetune plans.",

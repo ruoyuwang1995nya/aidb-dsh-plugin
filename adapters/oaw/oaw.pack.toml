@@ -37,6 +37,7 @@ verify_imports = [
     "yaml",
     "h5py",
     "sqlalchemy",
+    "psycopg",
     "pymatgen.io.vasp.outputs",
 ]
 

@@ -1,4 +1,13 @@
-# Explicit external database locations; relative paths resolve beside this file.
-ase_sqlite:
-  path: ./materials.db
-  json_sidecar_path: ./materials.sidecar.json
+# Unified PostgreSQL AIDB configuration; keep credentials in OAW_AIDB_POSTGRES_URL.
+database:
+  mode: cloud_only
+  active_cloud_backend: postgres
+postgres:
+  enabled: true
+  url_env: OAW_AIDB_POSTGRES_URL
+  schema_clean: bulk_base_pbe
+  schema_dft_u: bulk_dft_u_archive
+  schema_pbe_d3: pbe_d3_archive
+  schema_special_settings: special_settings_archive
+  schema_workflow: workflow
+  schema_tags: materials_index

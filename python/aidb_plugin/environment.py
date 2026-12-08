@@ -13,8 +13,8 @@ def diagnose(operation, args, runtime):
         root = Path(runtime.get('aidb_root', ''))
         if not (root / 'ai_ready_db/cli.py').is_file():
             raise ValueError('包内 runtime/aidb 损坏；请重新安装发行包')
-        for module in ('numpy', 'ase', 'yaml', 'h5py', 'sqlalchemy', 'pymatgen.io.vasp.outputs',
-                       'ai_ready_db.core.normalization', 'ai_ready_db.ai_ready_db_Renaissance.local.local_workspace'):
+        for module in ('numpy', 'ase', 'yaml', 'h5py', 'sqlalchemy', 'psycopg', 'pymatgen.io.vasp.outputs',
+                       'ai_ready_db.core.normalization', 'ai_ready_db.database.factory'):
             loaded = importlib.import_module(module)
             if module.startswith('ai_ready_db.') and not Path(loaded.__file__).resolve().is_relative_to(root.resolve()):
                 raise ValueError('未加载包内固定 AIDB 源码；请重新安装发行包')

@@ -52,9 +52,9 @@ def preflight(runtime, config_path, *, reading=False):
     root, python, env = runtime_environment(runtime)
     probe = """import json,sys,importlib.util
 from pathlib import Path
-import ase, yaml, numpy, h5py, sqlalchemy
+import ase, yaml, numpy, h5py, sqlalchemy, psycopg
 from pymatgen.io.vasp.outputs import Vasprun, Outcar
-from ai_ready_db.ai_ready_db_Renaissance.local.local_workspace import LocalASEWorkspace
+from ai_ready_db.database.factory import create_database, repository_bundle
 from ai_ready_db.core.normalization import normalize_json_record
 import ai_ready_db
 spec=importlib.util.spec_from_file_location('aidb_ops',sys.argv[1]); ops=importlib.util.module_from_spec(spec); spec.loader.exec_module(ops)
@@ -92,7 +92,7 @@ def _default_is_postgres(runtime):
         import yaml
         data = yaml.safe_load(Path(default).expanduser().read_text(encoding="utf-8"))
         pg = data.get("postgres") if isinstance(data, dict) else None
-        return isinstance(pg, dict) and pg.get("enabled", True) is not False and not data.get("ase_sqlite")
+        return isinstance(pg, dict) and pg.get("enabled", True) is not False
     except Exception:
         return False
 

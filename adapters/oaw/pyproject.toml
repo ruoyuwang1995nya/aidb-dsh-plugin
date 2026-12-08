@@ -1,6 +1,6 @@
 [project]
 name = "oaw-aidb"
-version = "0.1.6"
+version = "0.1.7"
 description = "AI-Ready Materials Calculation Database (AIDB) Pack for Open Agent World"
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2.11,<3"]

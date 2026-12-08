@@ -313,28 +313,14 @@ def _probe_finetune_dependencies() -> dict:
 
 
 def _probe_database(config_path: str, read_only: bool) -> dict:
-    import sqlite3
-
-    from aidb_ops import is_postgres_config, open_workspace, workspace_config
+    from aidb_ops import open_workspace, workspace_config
 
     result = {"readable": False, "writable": False}
     try:
         config, _ = workspace_config(config_path, reading=read_only)
-        if is_postgres_config(config):
-            return open_workspace(config).probe(read_only=read_only)
-        storage = config["ase_sqlite"]
-        database, sidecar = Path(storage["path"]), Path(storage["json_sidecar_path"])
-        lock = sidecar.with_name(sidecar.name + ".aidb_ops.lock")
-        lockable = _writable_file(lock)
-        if lockable and database.is_file() and sidecar.is_file() and os.access(sidecar, os.R_OK):
-            with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=0.5) as connection:
-                result["record_count"] = connection.execute("SELECT COUNT(*) FROM systems").fetchone()[0]
-            result["readable"] = True
-        result["writable"] = not read_only and lockable and all(
-            _writable_file(path) and _writable_directory(path.parent) for path in (database, sidecar)
-        )
+        return open_workspace(config).probe(read_only=read_only)
     except Exception:
-        # Config parsers and database probes can fail; only structured status leaves the probe.
+        # Config parsers and PostgreSQL probes can fail; only structured status leaves the probe.
         pass
     return result
 
