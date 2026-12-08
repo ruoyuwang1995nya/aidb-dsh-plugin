@@ -169,6 +169,7 @@ def execute(operation, args, trusted_context, runtime):
             from .archive import read_archive_receipt
             return read_archive_receipt(service, args.get("receipt_id"))
         if operation == "detail":
+            _ensure_writable_binding(service, runtime)
             record_id = selected_record(service, args)
             expected = args.get("binding_id")
             if args.get("result_id") is not None:
@@ -181,6 +182,7 @@ def execute(operation, args, trusted_context, runtime):
             return service.publish(value)
         if operation in ("export", "export_receipt", "export_file"):
             from aidb_plugin import export_delivery
+            _ensure_writable_binding(service, runtime)
             if operation == "export":
                 return export_delivery.generate(service, args, selected_record(service, args), trusted_context.get("parent_session_id"))
             return (export_delivery.read_receipt if operation == "export_receipt" else export_delivery.read_file)(service, args)

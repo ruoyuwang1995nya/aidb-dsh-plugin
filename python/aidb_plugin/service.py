@@ -89,9 +89,11 @@ class SessionAIDB:
         return binding
 
     def query(self, conditions, *, deduplicate=True, select_default=None):
-        """Query the selected library. For an unbound session, select_default can supply a preflighted read-only config."""
-        if not isinstance(conditions, dict) or not any(v is not None for v in conditions.values()):
-            raise AIDBError('请明确要查询的材料或筛选条件', 'needs_clarification')
+        """Query the selected library. Empty conditions return recent records."""
+        if conditions is None:
+            conditions = {}
+        if not isinstance(conditions, dict):
+            raise AIDBError('查询条件必须为 JSON 对象', 'needs_clarification')
         binding = self.binding(allow_missing=select_default is not None)
         native, filters = query_conditions(conditions)
         limit = native.pop('limit', None)
@@ -253,8 +255,6 @@ def query_conditions(conditions):
     if ('spacegroup' in conditions) != ('structure_role' in conditions):
         raise AIDBError('空间群筛选需同时明确 initial 起始结构或 final 末帧角色', 'needs_clarification')
     native = {key: value for key, value in conditions.items() if key not in HOST_FILTERS}
-    if not native:
-        raise AIDBError('请同时提供化学式、元素或其他原生查询条件', 'needs_clarification')
     return native, {key: value for key, value in conditions.items() if key in HOST_FILTERS}
 
 

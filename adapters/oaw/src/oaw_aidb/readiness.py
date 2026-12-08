@@ -244,47 +244,23 @@ def inspect(
     if state == "bound" and workspace_ok and not binding_lock_ok:
         archive.append("binding_lock_unavailable")
 
-    finetune = read.copy()
-    if state == "default_available":
-        finetune.append("binding_required")
-    if state == "bound" and workspace_ok and not binding_lock_ok:
-        finetune.append("binding_lock_unavailable")
-    if health.get("finetune"):
-        finetune.append(health["finetune"])
-    if core_ok and not _is_file(core_root / "skills/dpa-fine-tuning/scripts/utils/config_extractor.py"):
-        finetune.append("finetune_core_unavailable")
-    checkpoint = runtime.get("finetune_checkpoint")
-    if not checkpoint:
-        finetune.append("checkpoint_missing")
-    elif not _readable_checkpoint(workspace / Path(os.path.expanduser(checkpoint))):
-        finetune.append("checkpoint_unavailable")
-    if not runtime.get("finetune_branch"):
-        finetune.append("branch_missing")
-    output = runtime.get("finetune_output_root")
-    output_dir = workspace / Path(os.path.expanduser(output)) if output else session_root / "finetune-data"
-    if workspace_ok and not _writable_directory(output_dir):
-        finetune.append("finetune_output_unavailable")
-
     return {
         "status": "ready" if not read else "needs_configuration",
         "session_id": _public_text(session_id, workspace),
         "python_executable": python_ok,
         "core_available": core_ok,
         "binding": binding_summary,
-        "readiness": {"read": _group(read), "archive": _group(archive), "finetune": _group(finetune)},
+        "readiness": {"read": _group(read), "archive": _group(archive)},
     }
 
 
 @lru_cache(maxsize=32)
 def _dependency_health(interpreter, operate_script, core_root, _time_bucket):
-    # Imports are expensive. Only dependency health is cached, so binding and record counts stay live.
+    # Imports are expensive. Only dependency health is cached, so database record counts stay live.
     base = _run_probe(interpreter, operate_script, core_root, "base", {}, timeout=PROBE_TIMEOUT_SECONDS)
     if base.get("unavailable"):
         return {"base": "runtime_probe_unavailable"}
-    if base.get("base"):
-        return base
-    finetune = _run_probe(interpreter, operate_script, core_root, "finetune", {}, timeout=PROBE_TIMEOUT_SECONDS)
-    return {"finetune": "finetune_dependencies_unavailable"} if finetune.get("unavailable") else finetune
+    return base
 
 
 def _run_probe(interpreter, operate_script, core_root, check, arguments, *, timeout):

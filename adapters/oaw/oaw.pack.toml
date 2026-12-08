@@ -43,13 +43,3 @@ verify_imports = [
 
 [features.database]
 environments = ["scientific"]
-
-[prerequisites.finetune-runtime]
-kind = "resource"
-description = "Optional DPA finetuning preparation requires dpdata, torch, deepmd-kit, mpich (see src/oaw_aidb/core/requirements-science.lock) and a verified checkpoint file."
-optional = true
-
-[features.finetune-prepare]
-environments = ["scientific"]
-prerequisites = ["finetune-runtime"]
-optional = true

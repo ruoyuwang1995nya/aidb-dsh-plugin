@@ -131,8 +131,6 @@ def read_conditions(path: str) -> dict:
     if unsupported:
         raise ValueError(f'Unsupported query conditions: {sorted(unsupported)}')
     effective = {key: value for key, value in conditions.items() if value is not None}
-    if not effective:
-        raise ValueError('At least one confirmed, non-null query condition is required')
     for key, value in effective.items():
         if key in STRING_FILTERS and (not isinstance(value, str) or not value.strip()):
             raise ValueError(f'{key} must be a nonempty string or null')

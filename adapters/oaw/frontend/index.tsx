@@ -15,7 +15,7 @@ type AidbStatus = {
     writable: boolean;
     record_count: number | null;
   };
-  readiness: Record<"read" | "archive" | "finetune", ReadinessGroup>;
+  readiness: Record<"read" | "archive", ReadinessGroup>;
 };
 
 type QueryRecord = {
@@ -41,20 +41,22 @@ type QueryResult = AidbStatus & {
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-const groupLabels = { read: "Read", archive: "Archive", finetune: "Finetune" } as const;
+const groupLabels = { read: "Read", archive: "Archive" } as const;
 const groups = Object.keys(groupLabels) as (keyof typeof groupLabels)[];
 
 function bindingLabel(binding: AidbStatus["binding"]) {
   const labels = {
-    unbound: "No database bound",
-    default_available: "Default database available",
-    default_unavailable: "Default database unavailable",
-    bound: binding.default_bound ? "Default database bound" : "Database bound",
-    stale: "Database binding needs repair",
+    unbound: "PostgreSQL not configured",
+    default_available: "PostgreSQL ready",
+    default_unavailable: "PostgreSQL unavailable",
+    bound: "PostgreSQL connected",
+    stale: "PostgreSQL config changed",
   };
   let access = "";
-  if (binding.status === "bound") {
-    access = binding.writable ? " · Writable" : binding.read_only ? " · Read-only" : " · Write unavailable";
+  if (binding.writable) {
+    access = " · Writable";
+  } else if (binding.status === "bound" && binding.read_only) {
+    access = " · Read-only";
   }
   const count = binding.record_count === null ? "" : ` · ${binding.record_count.toLocaleString()} records`;
   return labels[binding.status] + access + count;
@@ -108,7 +110,6 @@ export function AidbWorkspace({ host, card }: PluginViewProps) {
     String(card.config.default_config_path ?? ""),
   );
   const [workspaceRoot, setWorkspaceRoot] = useState(String(card.config.workspace_root ?? ""));
-  const [bindPath, setBindPath] = useState("");
   const [conditionsJson, setConditionsJson] = useState('{\n  "limit": 20\n}');
   const [queryResult, setQueryResult] = useState<QueryResult>();
   const [detail, setDetail] = useState<Record<string, unknown>>();
@@ -138,25 +139,6 @@ export function AidbWorkspace({ host, card }: PluginViewProps) {
         workspace_root: workspaceRoot.trim(),
       });
       await refresh();
-    } catch (reason) {
-      setError(errorText(reason));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function bindDatabase() {
-    if (!bindPath.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const result = (await host.resourceAction("bind", {
-        config_path: bindPath.trim(),
-      })) as QueryResult;
-      setStatus(result);
-      if (result.status !== "bound") {
-        setError(result.message || `Bind returned: ${result.status}`);
-      }
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -295,18 +277,6 @@ export function AidbWorkspace({ host, card }: PluginViewProps) {
         </div>
       ) : (
         <div className="aidb-panel">
-          <div className="aidb-bind-row">
-            <input
-              type="text"
-              value={bindPath}
-              placeholder="Custom database YAML"
-              onChange={(e) => setBindPath(e.target.value)}
-            />
-            <button type="button" onClick={() => void bindDatabase()} disabled={busy || !bindPath.trim()}>
-              Bind
-            </button>
-          </div>
-
           <textarea
             value={conditionsJson}
             onChange={(e) => setConditionsJson(e.target.value)}
