@@ -22,6 +22,8 @@ def _runtime_fields(config: Any) -> dict[str, Any]:
     else:
         raw = {}
     keys = (
+        "api_url",
+        "api_token",
         "python",
         "aidb_root",
         "default_config_path",

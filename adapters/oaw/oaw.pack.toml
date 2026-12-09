@@ -3,7 +3,7 @@ schema_version = 3
 runtime-resource-directories = ["src/oaw_aidb/core"]
 
 [compatibility]
-plugin_api = "1.27"
+plugin_api = "1.41"
 oaw = ">=0.1.0"
 
 [distribution]

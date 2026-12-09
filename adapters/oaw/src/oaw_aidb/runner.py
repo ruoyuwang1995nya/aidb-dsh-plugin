@@ -1,6 +1,7 @@
 """OAW subprocess bridge to the untouched AIDB core (scripts/operate.py)."""
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -10,6 +11,8 @@ import subprocess
 from tempfile import TemporaryFile
 import time
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from open_agent_world.plugin_api import NodeResourceContext
@@ -151,12 +154,169 @@ def resolve_runtime(storage_path: Path) -> tuple[dict[str, Any], str]:
     return runtime, os.path.realpath(os.path.expanduser(workspace_root))
 
 
+def resolve_api_config(storage_path: Path) -> tuple[str | None, str | None, float, float]:
+    """Return (api_url, api_token, query_timeout, batch_timeout) when remote HTTP service mode is configured."""
+    saved = read_runtime_config(storage_path)
+    api_url = _nonempty(saved.get("api_url")) or _nonempty(os.environ.get("OAW_AIDB_API_URL"))
+    api_token = _nonempty(saved.get("api_token")) or _nonempty(os.environ.get("OAW_AIDB_API_TOKEN"))
+    query_timeout = _configured_timeout(saved.get("query_timeout"), 60.0)
+    batch_timeout = _configured_timeout(saved.get("batch_timeout"), 600.0)
+    return (api_url.rstrip("/") if api_url else None, api_token, query_timeout, batch_timeout)
+
+
+def _http_json(
+    method: str,
+    url: str,
+    token: str | None,
+    body: dict[str, Any] | None = None,
+    *,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = Request(url, data=data, headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(MAX_STDOUT_BYTES + 1)
+    except HTTPError as exc:
+        detail = exc.read(8192).decode("utf-8", errors="replace").strip()
+        try:
+            parsed = json.loads(detail)
+            if isinstance(parsed, dict) and "detail" in parsed:
+                detail = str(parsed["detail"])
+        except ValueError:
+            pass
+        return {"status": "failed", "http_status": exc.code, "message": detail or f"HTTP {exc.code}"}
+    except (URLError, TimeoutError, OSError) as exc:
+        return {"status": "unavailable", "message": f"AIDB API unreachable: {exc}"}
+    if len(raw) > MAX_STDOUT_BYTES:
+        return {"status": "failed", "message": "AIDB API response exceeds 16 MiB"}
+    try:
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+        return parsed if isinstance(parsed, dict) else {"status": "complete", "result": parsed}
+    except ValueError:
+        return {"status": "failed", "message": "Invalid JSON returned by AIDB API"}
+
+
+def _http_multipart_upload(
+    url: str,
+    token: str | None,
+    files: list[tuple[str, bytes]],
+    form_fields: dict[str, str],
+    *,
+    timeout: float = 600.0,
+) -> dict[str, Any]:
+    boundary = f"----oaw-aidb-{uuid4().hex}"
+    parts: list[bytes] = []
+    for name, value in form_fields.items():
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n".encode("utf-8")
+        )
+    for filename, content in files:
+        safe_name = filename.replace('"', "_").replace("\r", "").replace("\n", "")
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="files"; filename="{safe_name}"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n".encode("utf-8")
+        )
+        parts.append(content)
+        parts.append(b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    payload = b"".join(parts)
+
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = Request(url, data=payload, headers=headers, method="POST")
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(MAX_STDOUT_BYTES + 1)
+    except HTTPError as exc:
+        detail = exc.read(8192).decode("utf-8", errors="replace").strip()
+        try:
+            parsed = json.loads(detail)
+            if isinstance(parsed, dict) and "detail" in parsed:
+                detail = str(parsed["detail"])
+        except ValueError:
+            pass
+        return {"status": "failed", "http_status": exc.code, "message": detail or f"HTTP {exc.code}"}
+    except (URLError, TimeoutError, OSError) as exc:
+        return {"status": "write_unverified", "message": f"AIDB archive upload interrupted: {exc}"}
+    try:
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+        return parsed if isinstance(parsed, dict) else {"status": "complete", "result": parsed}
+    except ValueError:
+        return {"status": "write_unverified", "message": "Invalid JSON returned by AIDB API"}
+
+
+def _remote_status(api_url: str, api_token: str | None, timeout: float) -> dict[str, Any]:
+    res = _http_json("GET", f"{api_url}/v1/status", api_token, timeout=min(timeout, 15.0))
+    if isinstance(res.get("binding"), dict) and isinstance(res.get("readiness"), dict):
+        return {"binding": res["binding"], "readiness": res["readiness"]}
+    msg = str(res.get("message") or "Remote AIDB service unavailable")
+    return {
+        "binding": {"state": "error", "backend": "postgres", "writable": False, "default": True, "record_count": None},
+        "readiness": {
+            "read": {"ready": False, "missing": [{"code": "database_unavailable", "field": "api_url", "message": msg}]},
+            "archive": {"ready": False, "missing": [{"code": "database_not_writable", "field": "api_url", "message": msg}]},
+        },
+    }
+
+
+def _collect_local_vasp_files(workspace_path: Path, arguments: dict[str, Any]) -> list[tuple[str, bytes]]:
+    targets: list[Path] = []
+    if arguments.get("directory"):
+        targets.append((workspace_path / str(arguments["directory"])).resolve())
+    elif arguments.get("directories"):
+        for d in arguments["directories"]:
+            targets.append((workspace_path / str(d)).resolve())
+    elif arguments.get("parent_directory"):
+        parent = (workspace_path / str(arguments["parent_directory"])).resolve()
+        if parent.is_dir() and parent.is_relative_to(workspace_path.resolve()):
+            for dirpath, _dirnames, filenames in os.walk(parent):
+                if "vasprun.xml" in filenames or "vasprun.xml.gz" in filenames:
+                    targets.append(Path(dirpath))
+
+    vasp_names = (
+        "vasprun.xml", "vasprun.xml.gz",
+        "OUTCAR", "OUTCAR.gz",
+        "INCAR", "INCAR.gz",
+        "POSCAR", "POSCAR.gz",
+        "KPOINTS", "KPOINTS.gz",
+    )
+    collected: list[tuple[str, bytes]] = []
+    ws_resolved = workspace_path.resolve()
+    for target in targets:
+        if not target.is_dir() or not target.is_relative_to(ws_resolved):
+            continue
+        rel_dir = target.relative_to(ws_resolved).as_posix()
+        prefix = "" if rel_dir in ("", ".") else f"{rel_dir}/"
+        for name in vasp_names:
+            candidate = target / name
+            if candidate.is_file() and candidate.resolve().is_relative_to(ws_resolved):
+                collected.append((f"{prefix}{name}", candidate.read_bytes()))
+    return collected
+
+
 def session_id_for(node_id: str) -> str:
     return f"oaw:{node_id}"
 
 
 def inspect_status(resource: NodeResourceContext, _arguments: dict[str, Any]) -> dict[str, Any]:
     """Inspect the same sanitized metadata shown by tools."""
+    api_url, api_token, query_timeout, _ = resolve_api_config(resource.storage_path)
+    if api_url:
+        return _remote_status(api_url, api_token, query_timeout)
     runtime, workspace = resolve_runtime(resource.storage_path)
     return inspect(runtime, Path(workspace), session_id_for(resource.node_id), OPERATE_SCRIPT,
                    verify_runtime=not resource.cancelled.is_set())
@@ -191,9 +351,68 @@ def execute_operation(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Run an existing operation and return its public result with current card metadata."""
+    session_id = session_id_for(resource.node_id)
+    api_url, api_token, query_timeout, batch_timeout = resolve_api_config(resource.storage_path)
+    if api_url:
+        args = dict(arguments)
+        uploaded_b64 = args.pop("_uploaded_files", None)
+        if operation in ("archive", "archive_batch"):
+            upload_pairs: list[tuple[str, bytes]] = []
+            if isinstance(uploaded_b64, list):
+                for item in uploaded_b64:
+                    if isinstance(item, dict) and isinstance(item.get("filename"), str) and isinstance(item.get("content_b64"), str):
+                        upload_pairs.append((item["filename"], base64.b64decode(item["content_b64"])))
+            if not upload_pairs:
+                _, workspace = resolve_runtime(resource.storage_path)
+                upload_pairs = _collect_local_vasp_files(Path(workspace), args)
+            if not upload_pairs:
+                result: dict[str, Any] = {
+                    "status": "not_found",
+                    "message": "No vasprun.xml or vasprun.xml.gz found to upload for archiving.",
+                }
+            else:
+                form = {"session_id": session_id}
+                label = args.get("directory") or args.get("parent_directory")
+                if isinstance(label, str) and label.strip():
+                    form["label"] = label.strip()
+                result = _http_multipart_upload(
+                    f"{api_url}/v1/archive/upload",
+                    api_token,
+                    upload_pairs,
+                    form,
+                    timeout=batch_timeout,
+                )
+        elif operation == "query":
+            result = _http_json(
+                "POST",
+                f"{api_url}/v1/query",
+                api_token,
+                {**args, "session_id": session_id},
+                timeout=query_timeout,
+            )
+        elif operation == "detail":
+            result = _http_json(
+                "POST",
+                f"{api_url}/v1/detail",
+                api_token,
+                {**args, "session_id": session_id},
+                timeout=query_timeout,
+            )
+        elif operation == "export":
+            result = _http_json(
+                "POST",
+                f"{api_url}/v1/export",
+                api_token,
+                {**args, "session_id": session_id},
+                timeout=batch_timeout,
+            )
+        else:
+            result = {"status": "unsupported", "message": f"Unsupported remote operation: {operation}"}
+        summary = _remote_status(api_url, api_token, query_timeout)
+        return {**result, "binding": summary["binding"], "readiness": summary["readiness"]}
+
     runtime, workspace = resolve_runtime(resource.storage_path)
     workspace_path = Path(workspace)
-    session_id = session_id_for(resource.node_id)
     if operation == "bind" and not arguments:
         return inspect(runtime, workspace_path, session_id, OPERATE_SCRIPT,
                        verify_runtime=not resource.cancelled.is_set())
